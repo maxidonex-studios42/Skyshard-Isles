@@ -1,0 +1,749 @@
+<body>
+<div id="hud"></div><div id="cross">+</div><div id="bar"></div>
+<div id="help" class="panel">
+  <h1>Skyshard Isles</h1>
+  <p>Bridge to 4 islands, recover their shards, then craft and place the Beacon.</p>
+  <p>WASD move · Space jump · Shift sneak · Left click mine · Right click place<br>
+  1-9 or scroll choose block · C craft · M music</p>
+  <p><b>Click to play</b></p>
+</div>
+<div id="craft" class="panel" style="display:none"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const W=96, H=32, D=96;
+const world = new Uint8Array(W*H*D);
+const inside = (x,y,z) => x>=0&&x<W&&y>=0&&y<H&&z>=0&&z<D;
+const get = (x,y,z) => inside(x,y,z) ? world[x+W*(z+D*y)] : 0;
+const set = (x,y,z,v) => { if (inside(x,y,z)) world[x+W*(z+D*y)] = v; };
+
+const [MOSS,LOAM,SLATE,TIMBER,BLOOM,SHARD,SNOW,SAND,ASH,EMBER,CACTUS,PLANK,PRISM,SPRING,BEACON,PICK] =
+  [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
+const names = ["","Moss","Loam","Slate","Timber","Bloom","Shard","Snow","Sand","Ash","Ember","Cactus","Plank","Prism","Spring","Beacon","Pick"];
+const colors = [0,0x3fbf9f,0x8a5a6b,0x6b668f,0xc98b52,0xf29ac0,0xfff275,0xe8f4ff,0xe8c97a,0x4a3b47,0xff6b35,0x5fa84a,0xe0ac6e,0x9ff5ff,0xc6ff3d,0xffffff];
+const inv = new Array(17).fill(0);
+let selected = 0, won = false;
+
+const recipes = [
+  { out:PLANK,  n:4, need:{[TIMBER]:1} },
+  { out:PICK,   n:1, need:{[PLANK]:6} },
+  { out:SPRING, n:1, need:{[PLANK]:2,[BLOOM]:3} },
+  { out:PRISM,  n:2, need:{[SAND]:2,[EMBER]:1} },
+  { out:BEACON, n:1, need:{[SHARD]:4,[PRISM]:4,[SLATE]:6,[SNOW]:4,[CACTUS]:2} }
+];
+
+// ---------- World and biomes ----------
+function surface(x,z) {
+  for (let y=H-1;y>=0;y--) if (get(x,y,z)) return y;
+  return 0;
+}
+function island(cx,cy,cz,r,top,under) {
+  for (let x=cx-r;x<=cx+r;x++)
+  for (let z=cz-r;z<=cz+r;z++) {
+    const d = Math.hypot(x-cx,z-cz)/r;
+    if (d>1) continue;
+    const t = cy + Math.round(Math.sin(x*0.6)*Math.cos(z*0.5));
+    const depth = Math.floor((1-d)*r*0.8)+1;
+    for (let y=t-depth;y<=t;y++)
+      set(x,y,z, y===t ? top : y>t-3 ? under : SLATE);
+  }
+}
+function column(x,z,type,h) {
+  const y = surface(x,z);
+  for (let i=1;i<=h;i++) set(x,y+i,z,type);
+}
+function tree(x,z,leaf) {
+  const y = surface(x,z);
+  column(x,z,TIMBER,3);
+  for (let dx=-2;dx<=2;dx++)
+  for (let dz=-2;dz<=2;dz++)
+  for (let dy=3;dy<=5;dy++)
+    if (Math.abs(dx)+Math.abs(dz)+Math.abs(dy-4)<=2 && !get(x+dx,y+dy,z+dz))
+      set(x+dx,y+dy,z+dz,leaf);
+}
+
+// Meadow (home)
+island(48,12,48,12,MOSS,LOAM);
+[[41,44],[55,43],[42,54],[54,55],[48,39]].forEach(([x,z]) => tree(x,z,BLOOM));
+// Frost
+island(18,14,18,10,SNOW,SLATE);
+[[14,16],[22,22],[20,13]].forEach(([x,z]) => { column(x,z,TIMBER,2); column(x,z,SNOW,2); });
+// Dunes
+island(78,11,18,10,SAND,SAND);
+[[74,16],[82,22],[80,13],[75,23]].forEach(([x,z]) => column(x,z,CACTUS,3));
+// Ember
+island(18,10,78,10,ASH,ASH);
+for (let x=11;x<=25;x++)
+for (let z=71;z<=85;z++)
+  if ((x*7+z*11)%13===0 && surface(x,z)) set(x,surface(x,z),z,EMBER);
+// Mire
+island(78,13,78,10,LOAM,LOAM);
+[[74,75],[83,79],[76,83]].forEach(([x,z]) => tree(x,z,BLOOM));
+// Shards
+[[18,18],[78,18],[18,78],[78,78]].forEach(([x,z]) => column(x,z,SHARD,1));
+
+// ---------- Rendering ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2b2250);
+scene.fog = new THREE.Fog(0x2b2250,35,100);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 200);
+camera.rotation.order = "YXZ";
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+addEventListener("resize", () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+const faces = [
+  [[-1,0,0],0.75,[[0,1,0],[0,0,0],[0,1,1],[0,0,1]]],
+  [[1,0,0], 0.85,[[1,1,1],[1,0,1],[1,1,0],[1,0,0]]],
+  [[0,-1,0],0.5, [[1,0,1],[0,0,1],[1,0,0],[0,0,0]]],
+  [[0,1,0], 1,   [[0,1,1],[1,1,1],[0,1,0],[1,1,0]]],
+  [[0,0,-1],0.65,[[1,0,0],[0,0,0],[1,1,0],[0,1,0]]],
+  [[0,0,1], 0.9, [[0,0,1],[1,0,1],[0,1,1],[1,1,1]]]
+];
+const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({vertexColors:true}));
+mesh.frustumCulled = false;
+scene.add(mesh);
+
+function rebuild() {
+  const pos=[], col=[], idx=[], c=new THREE.Color();
+  for (let y=0;y<H;y++)
+  for (let z=0;z<D;z++)
+  for (let x=0;x<W;x++) {
+    const t = get(x,y,z);
+    if (!t) continue;
+    for (const [n,shade,corners] of faces) {
+      if (get(x+n[0],y+n[1],z+n[2])) continue;
+      const s = pos.length/3;
+      const glow = t===SHARD || t===BEACON || t===EMBER;
+      c.setHex(colors[t]).multiplyScalar(glow ? 1 : shade*(0.9+((x*7+y*13+z*5)%5)*0.03));
+      for (const p of corners) {
+        pos.push(x+p[0],y+p[1],z+p[2]);
+        col.push(c.r,c.g,c.b);
+      }
+      idx.push(s,s+1,s+2,s+2,s+1,s+3);
+    }
+  }
+  mesh.geometry.dispose();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col,3));
+  g.setIndex(idx);
+  mesh.geometry = g;
+}
+
+// ---------- UI and crafting ----------
+const $ = id => document.getElementById(id);
+const help = $("help"), craft = $("craft");
+let crafting = false, message = "";
+const owned = () => names.map((_,i)=>i).filter(i => i && inv[i]>0 && i!==SHARD && i!==PICK);
+const biome = () => {
+  const x=player.x, z=player.z;
+  if (Math.abs(x-48)<16 && Math.abs(z-48)<16) return "Meadow";
+  if (x<48) return z<48 ? "Frost" : "Ember";
+  return z<48 ? "Dunes" : "Mire";
+};
+
+function ui() {
+  const list = owned();
+  if (!list.includes(selected)) selected = list[0] || 0;
+  $("hud").textContent = `${biome()}\nShards: ${inv[SHARD]}${inv[PICK] ? "\nPick equipped" : ""}\n` +
+    (won ? "The Beacon is lit. You win!" : message);
+  $("bar").innerHTML = list.map((t,i) =>
+    `<span class="${t===selected?"on":""}">${i+1} ${names[t]} (${inv[t]})</span>`).join("");
+}
+function drawCraft() {
+  craft.innerHTML = "<h2>Crafting</h2><p>Press C to close</p>";
+  for (const r of recipes) {
+    const b = document.createElement("button");
+    const cost = Object.entries(r.need).map(([t,n]) => `${names[t]} ${inv[t]}/${n}`).join(", ");
+    b.textContent = `${r.n} × ${names[r.out]}: ${cost}`;
+    b.disabled = Object.entries(r.need).some(([t,n]) => inv[t]<n) || (r.out===PICK && inv[PICK]>0);
+    b.onclick = () => {
+      for (const [t,n] of Object.entries(r.need)) inv[t] -= n;
+      inv[r.out] += r.n;
+      drawCraft(); ui();
+    };
+    craft.appendChild(b);
+  }
+}
+function toggleCraft() {
+  crafting = !crafting;
+  craft.style.display = crafting ? "flex" : "none";
+  if (crafting) {
+    help.style.display = "none";
+    drawCraft();
+    document.exitPointerLock();
+  } else renderer.domElement.requestPointerLock();
+}
+
+// ---------- Player ----------
+const player = new THREE.Vector3();
+let vy=0, grounded=false, yaw=0, pitch=0;
+function respawn() {
+  player.set(48.5, surface(48,48)+1.01, 48.5);
+  vy = 0;
+}
+function overlaps(p,x,y,z) {
+  return p.x+0.3>x && p.x-0.3<x+1 && p.y+1.7>y && p.y<y+1 && p.z+0.3>z && p.z-0.3<z+1;
+}
+function collides(p) {
+  for (let x=Math.floor(p.x-0.3);x<=Math.floor(p.x+0.3);x++)
+  for (let y=Math.floor(p.y);y<=Math.floor(p.y+1.7);y++)
+  for (let z=Math.floor(p.z-0.3);z<=Math.floor(p.z+0.3);z++)
+    if (get(x,y,z) && overlaps(p,x,y,z)) return true;
+  return false;
+}
+function move(axis,amount) {
+  const old = player[axis];
+  player[axis] += amount;
+  if (collides(player)) { player[axis]=old; return false; }
+  return true;
+}
+function target() {
+  const dir = camera.getWorldDirection(new THREE.Vector3());
+  let prev = null;
+  for (let d=0;d<6;d+=0.02) {
+    const cell = camera.position.clone().addScaledVector(dir,d).floor();
+    if (get(cell.x,cell.y,cell.z)) return {hit:cell, prev};
+    prev = cell;
+  }
+  return null;
+}
+
+// ---------- Input and music ----------
+const keys = {};
+let audio, music=true, note=0;
+addEventListener("mousedown", e => {
+  if (!document.pointerLockElement) return;
+  const t = target();
+  if (!t) return;
+  const {hit,prev} = t;
+  message = "";
+  if (e.button===0) {
+    const type = get(hit.x,hit.y,hit.z);
+    if ((type===SLATE || type===EMBER) && !inv[PICK]) message = "You need a Pick for that (press C).";
+    else { set(hit.x,hit.y,hit.z,0); inv[type]++; }
+  } else if (e.button===2 && prev && selected &&
+             inside(prev.x,prev.y,prev.z) && !overlaps(player,prev.x,prev.y,prev.z)) {
+    set(prev.x,prev.y,prev.z,selected);
+    if (selected===BEACON) won = true;
+    inv[selected]--;
+  }
+  rebuild(); ui();
+});
+addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("keydown", e => {
+  if (e.code==="KeyC" && !e.repeat) return toggleCraft();
+  keys[e.code] = true;
+  if (e.key>="1" && e.key<="9") { selected = owned()[e.key-1] || selected; ui(); }
+  if (e.code==="KeyM") music = !music;
+});
+addEventListener("keyup", e => keys[e.code]=false);
+addEventListener("wheel", e => {
+  const list = owned();
+  if (!list.length) return;
+  selected = list[(list.indexOf(selected) + Math.sign(e.deltaY) + list.length) % list.length];
+  ui();
+});
+addEventListener("mousemove", e => {
+  if (!document.pointerLockElement) return;
+  yaw -= e.movementX*0.0025;
+  pitch = Math.max(-1.55, Math.min(1.55, pitch - e.movementY*0.0025));
+});
+help.onclick = () => {
+  renderer.domElement.requestPointerLock();
+  if (audio) return;
+  audio = new AudioContext();
+  setInterval(() => {
+    if (!music || !document.pointerLockElement) return;
+    const scales = { Meadow:[220,294,349,440], Frost:[330,392,494,659], Dunes:[220,233,277,330],
+                     Ember:[110,131,147,165], Mire:[175,208,233,262] };
+    const scale = scales[biome()];
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.frequency.value = scale[(note++*3 + Math.floor(Math.random()*2)) % scale.length];
+    gain.gain.setValueAtTime(0.06, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime+1.4);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(); osc.stop(audio.currentTime+1.5);
+  }, 700);
+};
+document.addEventListener("pointerlockchange", () => {
+  if (document.pointerLockElement) { crafting=false; craft.style.display="none"; }
+  help.style.display = document.pointerLockElement || crafting ? "none" : "flex";
+  for (const k in keys) keys[k]=false;
+});
+
+// ---------- Game loop ----------
+const sky = { Meadow:0x2b2250, Frost:0x8fb4d9, Dunes:0xd99a6c, Ember:0x3a0f18, Mire:0x1f3a33 };
+let last = performance.now(), here = "";
+function loop(now) {
+  const dt = Math.min((now-last)/1000, 0.033);
+  last = now;
+  if (document.pointerLockElement) {
+    const f = (keys.KeyW?1:0)-(keys.KeyS?1:0), s = (keys.KeyD?1:0)-(keys.KeyA?1:0);
+    const sneak = keys.ShiftLeft || keys.ShiftRight;
+    const step = (sneak?2:5)*dt/(Math.hypot(f,s)||1);
+    const moves = [["x",(-Math.sin(yaw)*f+Math.cos(yaw)*s)*step],
+                   ["z",(-Math.cos(yaw)*f-Math.sin(yaw)*s)*step]];
+    for (const [axis,amount] of moves) {
+      const old = player[axis];
+      move(axis,amount);
+      if (sneak && grounded && !collides(player.clone().setY(player.y-0.1))) player[axis]=old;
+    }
+    if (keys.Space && grounded) vy = 8;
+    vy = Math.max(vy-24*dt, -25);
+    grounded = false;
+    if (!move("y",vy*dt)) {
+      const onSpring = vy<0 && get(Math.floor(player.x), Math.floor(player.y-0.2), Math.floor(player.z))===SPRING;
+      grounded = vy<0 && !onSpring;
+      vy = onSpring ? 14 : 0;
+    }
+    if (player.y < -15) respawn();
+  }
+  if (biome()!==here) {
+    here = biome();
+    scene.background.setHex(sky[here]);
+    scene.fog.color.setHex(sky[here]);
+    ui();
+  }
+  camera.position.set(player.x, player.y+1.55, player.z);
+  camera.rotation.set(pitch,yaw,0);
+  renderer.render(scene,camera);
+  requestAnimationFrame(loop);
+}
+
+respawn(); rebuild(); ui();
+requestAnimationFrame(loop);
+</script>
+<div id="gate" style="position:fixed;top:12px;right:12px;text-align:right;text-shadow:0 1px 3px #000"></div>
+<div id="battle" class="panel" style="display:none;z-index:10">
+  <h2 id="foe"></h2>
+  <p id="question" style="font-size:36px"></p>
+  <input id="answer" type="number" style="font-size:24px;width:200px;text-align:center">
+  <p id="result">Type your answer and press Enter</p>
+</div>
+
+<script>
+// New portal blocks
+names.push("Embers portal","Space portal","Chillings portal","Home portal");
+colors.push(0xff3b1f, 0x8a5cff, 0x6fe8ff, 0x6dff8a);
+inv.push(0,0,0,0);
+
+const dims = {
+  Sky:       { sky:0x2b2250, mode:"Sky mode",    foe:"Puffling",    color:0xffffff },
+  Embers:    { sky:0x4a1208, mode:"Embers mode", foe:"Cinder Imp",  color:0xff5522, top:ASH },
+  Space:     { sky:0x02010a, mode:"Premium",     foe:"Void Blob",   color:0xaa66ff, top:SLATE },
+  Chillings: { sky:0x9fd4ee, mode:"Premium",     foe:"Frost Grump", color:0x3377ff, top:SNOW }
+};
+let dim = "Sky", hearts = 3, wins = 0, fight = null;
+const saved = {}, gates = {}, monsters = {};
+
+function addGate(name,x,z,id) {
+  const y = surface(x,z) + 1;
+  set(x,y,z,id); set(x,y+1,z,id);
+  (gates[name] = gates[name] || []).push([x,y,z,id]);
+}
+
+function addMonsters(name, spots) {
+  monsters[name] = spots.map(([x,z]) => {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.9,0.9,0.9),
+      new THREE.MeshBasicMaterial({color:dims[name].color}));
+    for (const side of [-0.2,0.2]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.15,0.2,0.05),
+        new THREE.MeshBasicMaterial({color:0x000000}));
+      eye.position.set(side,0.1,0.47);
+      body.add(eye);
+    }
+    body.position.set(x+0.5, surface(x,z)+1.5, z+0.5);
+    body.visible = name === dim;
+    scene.add(body);
+    return { body, home: body.position.clone() };
+  });
+}
+
+function travel(next) {
+  saved[dim] = world.slice();
+  monsters[dim].forEach(m => m.body.visible = false);
+  dim = next;
+  if (saved[dim]) world.set(saved[dim]);
+  else {
+    world.fill(0);
+    const top = dims[dim].top;
+    island(48,12,48,14,top,top);
+    if (dim === "Embers")
+      for (let x=36;x<60;x+=3) column(x, 40+(x*5)%17, EMBER, 1);
+    if (dim === "Space")
+      [[38,39],[58,41],[40,57]].forEach(([x,z]) => set(x,18,z,PRISM));
+    if (dim === "Chillings")
+      [[40,40],[57,42],[41,56],[56,57]].forEach(([x,z]) => column(x,z,PRISM,3));
+    addGate(dim,48,53,20);
+    addMonsters(dim, [[40,48],[56,48],[48,38],[55,56]]);
+  }
+  monsters[dim].forEach(m => m.body.visible = true);
+  scene.background.setHex(dims[dim].sky);
+  scene.fog.color.setHex(dims[dim].sky);
+  respawn(); rebuild(); ui();
+}
+
+// ---------- Maths ----------
+const rnd = (a,b) => a + Math.floor(Math.random()*(b-a+1));
+const pick = list => list[rnd(0,list.length-1)]();
+
+function question() {
+  const a=rnd(2,12), b=rnd(2,12), c=rnd(2,9), d=rnd(2,9);
+  if (dim === "Sky") return pick([
+    () => [`${a} + ${b}`, a+b],
+    () => [`${a+b} − ${b}`, a],
+    () => [`${a} × ${b}`, a*b],
+    () => [`${a*b} ÷ ${b}`, a]
+  ]);
+  if (dim === "Embers") return pick([
+    () => [`${a} + ${b} × ${c}`, a+b*c],
+    () => [`(${a} + ${b}) × ${c}`, (a+b)*c],
+    () => [`${a} × ${b} − ${c*d} ÷ ${d}`, a*b-c],
+    () => [`${a*c} ÷ ${c} + ${b} × ${d}`, a+b*d]
+  ]);
+  return pick([
+    () => [`${a}² + ${b} × ${c}`, a*a+b*c],
+    () => [`√${a*a} × (${b} + ${c}) − ${d}`, a*(b+c)-d],
+    () => [`(${c} + ${d})² − ${a} × ${b}`, (c+d)**2-a*b],
+    () => [`Find x:  ${c}x + ${b} = ${c*a+b}`, a],
+    () => [`Find x:  ${c}(x − ${d}) = ${c*a}`, a+d]
+  ]);
+}
+
+// ---------- Battles ----------
+function ask() {
+  const [text, value] = question();
+  fight.value = value;
+  $("foe").textContent = `${dims[dim].foe} (${dims[dim].mode}) · Monster HP ${fight.hp} · Your hearts ${hearts}`;
+  $("question").textContent = text;
+  $("answer").value = "";
+  $("answer").focus();
+}
+function startBattle(monster) {
+  fight = { monster, hp:3 };
+  document.exitPointerLock();
+  $("battle").style.display = "flex";
+  $("result").textContent = "Type your answer and press Enter";
+  ask();
+}
+function endBattle() {
+  fight = null;
+  $("battle").style.display = "none";
+  renderer.domElement.requestPointerLock();
+}
+$("answer").addEventListener("keydown", e => {
+  e.stopPropagation();
+  if (e.key !== "Enter" || !fight || e.target.value === "") return;
+  if (Number(e.target.value) === fight.value) {
+    fight.hp--;
+    $("result").textContent = "Correct! Great hit!";
+  } else {
+    hearts--;
+    $("result").textContent = `Not quite, the answer was ${fight.value}.`;
+  }
+  if (fight.hp === 0) {
+    wins++;
+    scene.remove(fight.monster.body);
+    monsters[dim].splice(monsters[dim].indexOf(fight.monster), 1);
+    endBattle();
+  } else if (hearts === 0) {
+    fight.monster.body.position.copy(fight.monster.home);
+    hearts = 3;
+    endBattle();
+    if (dim === "Sky") respawn(); else travel("Sky");
+  } else ask();
+});
+
+// ---------- Setup and update ----------
+const oldUi = ui;
+ui = function () {
+  oldUi();
+  if (dim !== "Sky") $("hud").textContent = $("hud").textContent.replace("Meadow", dim);
+};
+addGate("Sky",48,45,17);
+addGate("Sky",44,48,18);
+addGate("Sky",52,48,19);
+addMonsters("Sky", [[20,20],[76,20],[20,76],[76,76]]);
+rebuild();
+
+let then = performance.now();
+function update(now) {
+  requestAnimationFrame(update);
+  const dt = Math.min((now-then)/1000, 0.033);
+  then = now;
+  $("gate").textContent = `${dims[dim].mode} · Hearts ${hearts} · Battles won ${wins}`;
+  if (!document.pointerLockElement || fight) return;
+
+  if (dim === "Space" && !grounded) vy += 14*dt;   // low gravity
+
+  for (const [x,y,z,id] of gates[dim]) {
+    if (get(x,y,z) !== id || get(x,y+1,z) !== id) {   // portals can't be mined
+      set(x,y,z,id); set(x,y+1,z,id);
+      inv[id] = 0; rebuild(); ui();
+    }
+    if (Math.hypot(player.x-x-0.5, player.z-z-0.5) < 1 && Math.abs(player.y-y) < 2)
+      return travel(id === 20 ? "Sky" : ["Embers","Space","Chillings"][id-17]);
+  }
+
+  for (const m of monsters[dim]) {
+    const p = m.body.position;
+    const dx = player.x-p.x, dz = player.z-p.z, dist = Math.hypot(dx,dz);
+    m.body.rotation.y = Math.atan2(dx,dz);
+    if (dist < 1 && Math.abs(player.y+0.5-p.y) < 1.5) return startBattle(m);
+    if (dist < 8) {
+      const x = p.x + dx/dist*1.8*dt, z = p.z + dz/dist*1.8*dt;
+      const ground = surface(Math.floor(x), Math.floor(z));
+      if (ground) p.set(x, ground+1.5, z);
+    }
+  }
+}
+requestAnimationFrame(update);
+</script>
+<div id="purse" style="position:fixed;top:40px;right:12px;text-align:right;white-space:pre-line;text-shadow:0 1px 3px #000"></div>
+<div id="book" class="panel" style="display:none;z-index:10"></div>
+
+<script>
+let coins = 0, dust = 0, maxHearts = 3, crowns = false, bookOpen = false, seenWins = 0;
+const winsBy = { Sky:0, Embers:0, Space:0, Chillings:0 };
+
+// ---------- Pets ----------
+const pets = [
+  { name:"Mosskit",     dim:"Sky",       at:[48,56], color:0x66dd88, cost:10, perk:"heals 1 heart after a win" },
+  { name:"Cindertail",  dim:"Embers",    at:[43,43], color:0xff9944, cost:20, perk:"+5 coins per win" },
+  { name:"Nebbin",      dim:"Space",     at:[53,43], color:0xcc99ff, cost:30, perk:"+1 heart when a battle starts" },
+  { name:"Shivershell", dim:"Chillings", at:[43,53], color:0x55ccdd, cost:40, perk:"monsters start with 2 HP" }
+];
+const block = (w,h,d,color,x,y,z,wire) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), new THREE.MeshBasicMaterial({color, wireframe:wire}));
+  m.position.set(x,y,z);
+  return m;
+};
+for (const p of pets) {
+  p.body = block(0.5,0.4,0.6,p.color,0,0,0);
+  p.body.add(block(0.4,0.35,0.35,p.color,0,0.3,0.3),
+             block(0.1,0.2,0.1,p.color,-0.12,0.55,0.3), block(0.1,0.2,0.1,p.color,0.12,0.55,0.3),
+             block(0.06,0.08,0.02,0x000000,-0.1,0.35,0.49), block(0.06,0.08,0.02,0x000000,0.1,0.35,0.49));
+  p.crown = block(0.2,0.12,0.2,0xffd700,0,0.55,0.3);
+  p.body.add(p.crown);
+  p.cage = block(1.3,1.3,1.3,0xdddddd,0,0,0,true);
+  p.body.visible = p.cage.visible = false;
+  scene.add(p.body, p.cage);
+}
+const has = name => pets.find(p => p.name === name).free;
+
+// ---------- Quests ----------
+const quests = [
+  { text:"Win 2 battles in the Sky",    goal:2, now:() => winsBy.Sky,    coins:10, dust:0 },
+  { text:"Rescue your first pet",       goal:1, now:() => pets.filter(p=>p.free).length, coins:10, dust:1 },
+  { text:"Win 3 battles in Embers",     goal:3, now:() => winsBy.Embers, coins:20, dust:0 },
+  { text:"Win 4 Premium battles",       goal:4, now:() => winsBy.Space+winsBy.Chillings, coins:20, dust:3 },
+  { text:"Rescue all 4 pets",           goal:4, now:() => pets.filter(p=>p.free).length, coins:50, dust:5 }
+];
+
+// ---------- Battle rewards and perks ----------
+const oldStart = startBattle;
+startBattle = function (monster) {
+  oldStart(monster);
+  if (has("Nebbin")) hearts = Math.min(maxHearts, hearts+1);
+  if (has("Shivershell")) fight.hp = 2;
+  ask();
+};
+const oldEnd = endBattle;
+endBattle = function () {
+  if (wins > seenWins) {
+    seenWins = wins;
+    winsBy[dim]++;
+    coins += has("Cindertail") ? 15 : 10;
+    if (dims[dim].mode === "Premium") dust++;
+    if (has("Mosskit")) hearts = Math.min(maxHearts, hearts+1);
+  } else hearts = maxHearts;
+  oldEnd();
+};
+
+// ---------- Quest book and shop ----------
+function button(label, enabled, action) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.disabled = !enabled;
+  b.onclick = () => { action(); drawBook(); };
+  $("book").appendChild(b);
+}
+function drawBook() {
+  $("book").innerHTML = "<h2>Quest book</h2>" +
+    quests.map(q => `<div>${q.done ? "✅" : "⬜"} ${q.text} (${Math.min(q.now(),q.goal)}/${q.goal}) · ${q.coins} coins, ${q.dust} Stardust</div>`).join("") +
+    "<h2>Pets</h2>" + pets.map(p => `<div>${p.free ? "🐾" : "🔒"} ${p.name} (${p.dim}): ${p.perk}</div>`).join("") +
+    `<h2>Shop</h2><p>${coins} coins · ${dust} Stardust · press Q to close</p>`;
+  button("Extra heart (max 5): 25 coins", coins>=25 && maxHearts<5, () => { coins-=25; maxHearts++; hearts++; });
+  button("Pet crowns: 3 Stardust", dust>=3 && !crowns, () => { dust-=3; crowns=true; });
+}
+
+addEventListener("keydown", e => {
+  if (fight || e.repeat) return;
+  if (e.code === "KeyQ") {
+    if (bookOpen) {
+      bookOpen = false;
+      $("book").style.display = "none";
+      renderer.domElement.requestPointerLock();
+    } else if (document.pointerLockElement) {
+      bookOpen = true;
+      drawBook();
+      $("book").style.display = "flex";
+      document.exitPointerLock();
+    }
+  }
+  if (e.code === "KeyE" && document.pointerLockElement) {
+    const p = pets.find(p => !p.free && p.dim===dim && player.distanceTo(p.cage.position)<2.5);
+    if (p && coins >= p.cost) { coins -= p.cost; p.free = true; }
+  }
+});
+
+// ---------- Update ----------
+function petLoop() {
+  requestAnimationFrame(petLoop);
+  let tip = "Q: quests and shop", n = 0;
+  for (const q of quests)
+    if (!q.done && q.now() >= q.goal) { q.done = true; coins += q.coins; dust += q.dust; }
+  for (const p of pets) {
+    if (p.dim === dim && !p.placed) {
+      p.cage.position.set(p.at[0]+0.5, surface(...p.at)+1.7, p.at[1]+0.5);
+      p.placed = true;
+    }
+    p.cage.visible = !p.free && p.dim === dim;
+    p.body.visible = p.free || p.cage.visible;
+    p.crown.visible = crowns;
+    if (p.free) {
+      n++;
+      const goal = new THREE.Vector3(player.x + Math.sin(yaw+n*0.7-1.75)*1.8, player.y+0.3,
+                                     player.z + Math.cos(yaw+n*0.7-1.75)*1.8);
+      p.body.position.lerp(goal, 0.08);
+      p.body.rotation.y = yaw + Math.PI;
+    } else {
+      p.body.position.copy(p.cage.position);
+      if (p.cage.visible && player.distanceTo(p.cage.position) < 2.5)
+        tip = `Press E to rescue ${p.name} (${p.cost} coins)`;
+    }
+  }
+  $("purse").textContent = `🪙 ${coins}  ✨ ${dust}\n${tip}`;
+}
+petLoop();
+</script>
+<div id="creator" class="panel" style="z-index:20">
+  <h2>Create your explorer</h2>
+  <input id="uname" maxlength="16" placeholder="Nickname (not your real name)" style="font-size:20px;width:280px">
+  <p>Skin <input type="color" id="skin" value="#c68e67">
+     Hair <input type="color" id="hair" value="#4a2c1d">
+     Shirt <input type="color" id="shirt" value="#7755dd">
+     Pants <input type="color" id="pants" value="#334466">
+     <label><input type="checkbox" id="hat"> Hat</label></p>
+  <p>Press V in game to see your character</p>
+  <button id="begin">Start adventure</button>
+</div>
+<div id="bag" class="panel" style="display:none;z-index:10"></div>
+
+<script>
+let username = "Explorer", invOpen = false, third = false;
+
+// ---------- Character ----------
+const avatar = new THREE.Group();
+const part = (w,h,d,x,y,z,color="#000000") => {
+  const m = block(w,h,d,color,x,y,z);
+  avatar.add(m);
+  return m;
+};
+const look = {
+  pants: [part(0.22,0.6,0.25,-0.13,0.3,0), part(0.22,0.6,0.25,0.13,0.3,0)],
+  shirt: [part(0.55,0.6,0.3,0,0.9,0), part(0.15,0.55,0.2,-0.36,0.9,0), part(0.15,0.55,0.2,0.36,0.9,0)],
+  skin:  [part(0.45,0.42,0.42,0,1.42,0)],
+  hair:  [part(0.49,0.14,0.46,0,1.68,0), part(0.49,0.35,0.08,0,1.48,-0.23)]
+};
+part(0.07,0.08,0.02,-0.1,1.45,0.22);
+part(0.07,0.08,0.02,0.1,1.45,0.22);
+const hat = part(0.36,0.22,0.36,0,1.86,0,"#ffcc33");
+avatar.visible = false;
+scene.add(avatar);
+
+$("creator").addEventListener("keydown", e => e.stopPropagation());
+$("begin").onclick = () => {
+  username = $("uname").value.trim() || "Explorer";
+  for (const [id,meshes] of Object.entries(look))
+    meshes.forEach(m => m.material.color.set($(id).value));
+  hat.visible = $("hat").checked;
+  $("creator").style.display = "none";
+  ui();
+};
+
+// ---------- Username on screen ----------
+const uiBefore = ui;
+ui = function () {
+  uiBefore();
+  $("hud").textContent = username + "\n" + $("hud").textContent;
+};
+const askBefore = ask;
+ask = function () {
+  askBefore();
+  $("foe").textContent = `${username} vs ${$("foe").textContent}`;
+};
+
+// ---------- Inventory ----------
+function drawBag() {
+  $("bag").innerHTML = "<h2></h2><p></p>";
+  $("bag").querySelector("h2").textContent = `${username}'s inventory`;
+  $("bag").querySelector("p").textContent =
+    `${coins} coins · ${dust} Stardust · Pick: ${inv[PICK] ? "yes" : "no"} · Pets: ` +
+    (pets.filter(p=>p.free).map(p=>p.name).join(", ") || "none yet");
+  for (const i of owned()) {
+    const b = document.createElement("button");
+    b.textContent = `${names[i]} × ${inv[i]}`;
+    b.style.borderLeft = `24px solid #${colors[i].toString(16).padStart(6,"0")}`;
+    b.onclick = () => { selected = i; ui(); toggleBag(); };
+    $("bag").appendChild(b);
+  }
+  const close = document.createElement("p");
+  close.textContent = "Press E to close";
+  $("bag").appendChild(close);
+}
+function toggleBag() {
+  invOpen = !invOpen;
+  $("bag").style.display = invOpen ? "flex" : "none";
+  if (invOpen) { drawBag(); document.exitPointerLock(); }
+  else renderer.domElement.requestPointerLock();
+}
+
+// ---------- Keys ----------
+addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || fight) return;
+  if (e.code === "KeyE" && !e.repeat && (invOpen || document.pointerLockElement)) toggleBag();
+  if (e.code === "KeyR" && document.pointerLockElement) {
+    const p = pets.find(p => !p.free && p.dim===dim && player.distanceTo(p.cage.position)<2.5);
+    if (p && coins >= p.cost) { coins -= p.cost; p.free = true; }
+  }
+  if (e.code === "KeyV") third = !third;
+  if (e.code === "KeyE" || invOpen) e.stopImmediatePropagation();
+}, true);
+
+// ---------- Third person view ----------
+function viewLoop() {
+  requestAnimationFrame(viewLoop);
+  $("purse").textContent = $("purse").textContent.replace("Press E", "Press R");
+  avatar.position.copy(player);
+  avatar.rotation.y = yaw + Math.PI;
+  if (!third) return;
+  const eye = camera.position.clone();
+  avatar.visible = true;
+  camera.position.addScaledVector(camera.getWorldDirection(new THREE.Vector3()), -4);
+  renderer.render(scene,camera);
+  camera.position.copy(eye);
+  avatar.visible = false;
+}
+viewLoop();
+
+</script>
+</body>
+</html>
