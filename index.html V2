@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Skyshard Isles</title>
+<style>
+  body{margin:0;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
+  #hud,#cross{position:fixed;white-space:pre-line;text-shadow:0 1px 3px #000}
+  #hud{top:12px;left:12px} #cross{top:50%;left:50%;transform:translate(-50%,-50%)}
+  #bar{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:4px}
+  .slot{width:56px;height:56px;background:#0009;border:3px solid #666;font-size:11px;text-align:center}
+  .slot.on{border-color:#fff}
+  .slot i{display:block;width:22px;height:22px;margin:4px auto 0}
+  #panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#000b;text-align:center}
+  input,button{font-size:18px;padding:6px 12px}
+</style>
+</head>
+<body>
+<div id="hud"></div><div id="cross">+</div><div id="bar"></div><div id="panel"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const W=384, H=32, D=32, world = new Uint8Array(W*H*D);
+const inside = (x,y,z) => x>=0&&x<W&&y>=0&&y<H&&z>=0&&z<D;
+const get = (x,y,z) => inside(x,y,z) ? world[x+W*(z+D*y)] : 0;
+const set = (x,y,z,v) => { if (inside(x,y,z)) world[x+W*(z+D*y)] = v; };
+const names = ["","Grass","Dirt","Wood","Leaves","Stone","Snow","Sand","Coral","Cactus","Portal"];
+const colors = [0,0x4fbf6f,0x8a5a3b,0xc98b52,0xf29ac0,0x77739a,0xe8f4ff,0xe8c97a,0xff6fa5,0x3f9b4a,0xaa55ff];
+const lands = [["Sky",1,0x6fa8dc],["Embers",2,0x4a1208],["Space",5,0x02010a],
+               ["Chillings",6,0x9fd4ee],["Sunken Sea",7,0x1d6f9c],["Dunes",7,0xe8a867]];
+const creatures = {0:"🐦 Skybird",1:"🐢 LavaTurtle",2:"👾 Astroling",5:"🐇 Rabbit"};
+
+// ---------- World ----------
+const portals = [];
+function gate(x,z,from,to) { set(x,11,z,10); set(x,12,z,10); portals.push([x,z,from,to]); }
+lands.forEach(([name,top],i) => {
+  const cx = 16+i*64;
+  for (let x=-12;x<=12;x++)
+  for (let z=-12;z<=12;z++) {
+    const r = Math.hypot(x,z);
+    if (r>12) continue;
+    for (let y=10-Math.floor((12-r)/2);y<=10;y++) set(cx+x,y,16+z,y===10?top:5);
+    if (i>3 && r>7 && Math.abs(x*7+z*13)%19===0)
+      for (let y=11;y<=(i===4?11:13);y++) set(cx+x,y,16+z,i===4?8:9);
+  }
+  if (i) { gate(cx,7,i,0); gate(7+i*3,6,0,i); }
+});
+for (const [x,z] of [[8,11],[24,12],[9,22]]) {
+  for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++) { set(x+a,14,z+b,4); set(x+a,15,z+b,4); }
+  for (let y=11;y<=14;y++) set(x,y,z,3);
+}
+
+// ---------- Scene ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color();
+scene.fog = new THREE.Fog(0,20,45);
+const camera = new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.05,100);
+camera.rotation.order = "YXZ";
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+const sun = new THREE.DirectionalLight(0xffffff,0.6);
+sun.position.set(1,2,0.5);
+scene.add(sun, new THREE.AmbientLight(0xffffff,0.55));
+const cube = new THREE.BoxGeometry(1,1,1);
+const blocks = new THREE.InstancedMesh(cube,new THREE.MeshLambertMaterial(),30000);
+blocks.frustumCulled = false;
+scene.add(blocks);
+function rebuild() {
+  const m = new THREE.Matrix4(), c = new THREE.Color();
+  let n = 0;
+  for (let x=0;x<W;x++) for (let y=0;y<H;y++) for (let z=0;z<D;z++) {
+    const t = get(x,y,z);
+    if (!t || (get(x+1,y,z)&&get(x-1,y,z)&&get(x,y+1,z)&&get(x,y-1,z)&&get(x,y,z+1)&&get(x,y,z-1))) continue;
+    blocks.setMatrixAt(n,m.makeTranslation(x+0.5,y+0.5,z+0.5));
+    blocks.setColorAt(n++,c.setHex(colors[t]));
+  }
+  blocks.count = n;
+  blocks.instanceMatrix.needsUpdate = blocks.instanceColor.needsUpdate = true;
+}
+function model(parts) {
+  const g = new THREE.Group();
+  for (const [w,h,d,x,y,z,color] of parts) {
+    const m = new THREE.Mesh(cube,new THREE.MeshLambertMaterial({color}));
+    m.scale.set(w,h,d); m.position.set(x,y,z); g.add(m);
+  }
+  scene.add(g);
+  return g;
+}
+const person = shirt => model([[0.5,0.6,0.3,0,0.3,0,0x334466],[0.6,0.6,0.3,0,0.9,0,shirt],
+  [0.45,0.45,0.4,0,1.45,0,0xe0ac7e],[0.08,0.08,0.02,-0.1,1.5,0.21,0],[0.08,0.08,0.02,0.1,1.5,0.21,0]]);
+const max = person(0xe04040), me = person(0x7755dd);
+const doom = model([[1.4,1.8,0.3,0,1,-0.3,0x7a2cff],[0.8,1.4,0.4,0,0.8,0,0x1b1233],[0.55,0.55,0.5,0,1.8,0,0x9ff5ff],
+  [0.12,0.5,0.12,-0.2,2.3,0,0xfff275],[0.12,0.7,0.12,0,2.4,0,0xfff275],[0.12,0.5,0.12,0.2,2.3,0,0xfff275]]);
+max.visible = doom.visible = false;
+const monsters = [0xffffff,0xff5522,0x66ff99,0x3377ff,0xff6f61,0x8b5a2b].map((color,i) => {
+  const m = model([[0.9,0.9,0.9,0,0,0,color],[0.15,0.2,0.05,-0.2,0.1,0.46,0],[0.15,0.2,0.05,0.2,0.1,0.46,0]]);
+  m.position.set(16.5+i*64,11.5,21.5);
+  m.rotation.y = Math.PI;
+  return m;
+});
+
+// ---------- Player and screens ----------
+const player = new THREE.Vector3(), inv = names.map(()=>0), keys = {};
+let here=0, vy=0, grounded=false, yaw=0, pitch=0, selected=1, hearts=10, mode="login", third=false;
+let fight, account, book=[], story=false;
+function goTo(i) {
+  here=i; vy=0;
+  player.set(16.5+i*64,11.01,16.5);
+  scene.background.setHex(lands[i][2]); scene.fog.color.setHex(lands[i][2]);
+  ui();
+}
+function ui() {
+  $("hud").textContent = `${account?account.name+" · ":""}${lands[here][0]}\n${"❤️".repeat(hearts)}\nP pet book · F5 view`;
+  $("bar").innerHTML = names.slice(1,10).map((n,i) => `<div class="slot ${i+1===selected?"on":""}">` +
+    (inv[i+1] ? `<i style="background:#${colors[i+1].toString(16).padStart(6,"0")}"></i>${n}<br>${inv[i+1]}` : i+1) + "</div>").join("");
+}
+function show(html) { $("panel").innerHTML=html; $("panel").style.display="flex"; document.exitPointerLock(); }
+function play() { mode="play"; $("panel").style.display="none"; renderer.domElement.requestPointerLock(); ui(); }
+function pause() {
+  mode="pause";
+  show("<h1>Skyshard Isles</h1><p>WASD move · Space jump · Left mine · Right place · 1-9 hotbar</p><button id='go'>Play</button>");
+  $("go").onclick = () => story ? play() : intro();
+}
+document.addEventListener("pointerlockchange",() => {
+  if (!document.pointerLockElement && mode==="play") pause();
+  for (const k in keys) keys[k]=false;
+});
+
+// ---------- Story ----------
+function talk(lines,done,i=0) {
+  mode="story";
+  show(`<h2>${lines[i][0]}</h2><p>${lines[i][1]}</p><button id="next">Next</button>`);
+  $("next").onclick = () => i+1<lines.length ? talk(lines,done,i+1) : done();
+}
+function intro() {
+  for (let x=13;x<=19;x++) for (let z=13;z<=19;z++) {
+    set(x,14,z,2);
+    for (let y=11;y<=13;y++)
+      set(x,y,z,(x===13||x===19||z===13||z===19) && !(x===16&&z===13&&y<13) ? 3 : 0);
+  }
+  goTo(0); yaw=pitch=0; rebuild();
+  max.position.set(17.5,11,14.6); max.visible=true;
+  talk([["Max","Wake up! We are late for our first day at island school!"],
+        ["Max","The school is up in the sky. Hold on, I'll teleport us!"]], () => {
+    for (let x=10;x<=22;x++) for (let z=9;z<=19;z++) {
+      set(x,22,z,5);
+      if (z===19) for (let y=23;y<=26;y++) set(x,y,z,6);
+    }
+    for (const x of [12,14,16,18,20]) set(x,23,15,5);
+    rebuild();
+    player.set(16.5,23.01,11.5); yaw=Math.PI;
+    max.position.set(18,23,13); max.rotation.y=Math.PI;
+    doom.position.set(16.5,23,17.5); doom.rotation.y=Math.PI; doom.visible=true;
+    talk([["Max","Wait... all 5 shards are gone!"],
+          ["Dr Shard Doom","You puny little builder! You could never stop me!"],
+          ["You","Oh yeah?"],
+          ["You","How do we get them back?"],
+          ["Max","I have a master's degree, so I'll help you through the journey. Buuut! You're on your own!!!"]],
+          () => { doom.visible=false; story=true; save(); play(); });
+  });
+}
+
+// ---------- Battles ----------
+function ask(msg) {
+  const r = () => 2+Math.floor(Math.random()*9);
+  const a=r(), b=r(), c=r();
+  const list = here===0 ? [[`${a} + ${b}`,a+b],[`${a+b} − ${b}`,a],[`${a} × ${b}`,a*b],[`${a*b} ÷ ${b}`,a]]
+    : here===1 ? [[`${a} + ${b} × ${c}`,a+b*c],[`(${a} + ${b}) × ${c}`,(a+b)*c]]
+    : [[`Find x: ${a}x + ${b} = ${a*c+b}`,c],[`${a}² − ${b} × ${c}`,a*a-b*c]];
+  const [q,v] = list[Math.floor(Math.random()*list.length)];
+  show(`<h2>Monster HP ${fight.hp} · Your hearts ${hearts}</h2><p>${msg}</p><h1>${q}</h1><input id="ans" type="number">`);
+  $("ans").focus();
+  $("ans").onkeydown = e => {
+    if (e.key!=="Enter" || e.target.value==="") return;
+    const right = Number(e.target.value)===v;
+    if (right) fight.hp--; else hearts--;
+    if (fight.hp && hearts) return ask(right ? "Correct!" : `Not quite, it was ${v}.`);
+    const m = monsters[here], pet = creatures[here];
+    m.visible=false; setTimeout(() => m.visible=true, 30000);
+    if (!hearts) { hearts=10; goTo(0); return play(); }
+    if (pet && !book.includes(here)) {
+      book.push(here); save();
+      show(`<h2>You rescued ${pet}!</h2><button id="ok">Add to pet book</button>`);
+      $("ok").onclick = play;
+    } else play();
+  };
+}
+
+// ---------- Input ----------
+function solid(p) {
+  for (const x of [p.x-0.3,p.x+0.3]) for (const y of [p.y,p.y+0.9,p.y+1.7]) for (const z of [p.z-0.3,p.z+0.3])
+    if (get(Math.floor(x),Math.floor(y),Math.floor(z))) return true;
+  return false;
+}
+function move(axis,n) {
+  player[axis]+=n;
+  if (!solid(player)) return true;
+  player[axis]-=n;
+  return false;
+}
+addEventListener("keydown",e => {
+  if (e.code==="F5") { e.preventDefault(); if (!e.repeat) third=!third; return; }
+  if (e.target.tagName==="INPUT") return;
+  keys[e.code]=true;
+  if (e.key>="1" && e.key<="9") { selected=Number(e.key); ui(); }
+  if (e.code!=="KeyP" || e.repeat) return;
+  if (mode==="book") play();
+  else if (mode==="play") {
+    mode="book";
+    show("<h2>Pet book</h2>" + Object.entries(creatures).map(([i,n]) =>
+      `<p>${book.includes(Number(i)) ? n : "❓ " + lands[i][0]}</p>`).join("") + "<p>Press P to close</p>");
+  }
+});
+addEventListener("keyup",e => keys[e.code]=false);
+addEventListener("wheel",e => { selected=(selected-1+Math.sign(e.deltaY)+9)%9+1; ui(); });
+addEventListener("mousemove",e => {
+  if (!document.pointerLockElement) return;
+  yaw-=e.movementX*0.0025;
+  pitch=Math.max(-1.5,Math.min(1.5,pitch-e.movementY*0.0025));
+});
+addEventListener("contextmenu",e => e.preventDefault());
+addEventListener("mousedown",e => {
+  if (!document.pointerLockElement) return;
+  const dir = camera.getWorldDirection(new THREE.Vector3());
+  let prev;
+  for (let d=0;d<6;d+=0.02) {
+    const p = camera.position.clone().addScaledVector(dir,d).floor();
+    const t = get(p.x,p.y,p.z);
+    if (!t) { prev=p; continue; }
+    if (e.button===0 && t!==10) { set(p.x,p.y,p.z,0); inv[t]++; }
+    else if (e.button===2 && prev && inv[selected]) {
+      set(prev.x,prev.y,prev.z,selected);
+      if (solid(player)) set(prev.x,prev.y,prev.z,0); else inv[selected]--;
+    }
+    rebuild(); ui();
+    return;
+  }
+});
+
+// ---------- Accounts ----------
+function save() {
+  if (!account) return;
+  Object.assign(account,{world:world.join(),inv,book,story,hearts});
+  localStorage.setItem("skyv3:"+account.name.toLowerCase(),JSON.stringify(account));
+}
+async function enter(isNew) {
+  const name=$("acc").value.trim(), pass=$("pass").value;
+  if (!name || pass.length<4) return $("note").textContent="Nickname and a password of 4+ characters, please.";
+  const found = isNew ? null : JSON.parse(localStorage.getItem("skyv3:"+name.toLowerCase()));
+  if (!isNew && !found) return $("note").textContent="No account yet. Sign up first.";
+  const salt = found ? found.salt : String(Math.random());
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(salt+pass)))).join();
+  if (found && hash!==found.hash) return $("note").textContent="Wrong password.";
+  account = found || {name,salt,hash};
+  if (found) {
+    world.set(found.world.split(",").map(Number));
+    found.inv.forEach((n,i) => inv[i]=n);
+    ({book,story,hearts}=found);
+    rebuild();
+  }
+  save(); goTo(0); pause();
+}
+
+// ---------- Loop ----------
+let last=performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt=Math.min((now-last)/1000,0.033);
+  last=now;
+  if (mode==="play" && document.pointerLockElement) {
+    const f=(keys.KeyW?1:0)-(keys.KeyS?1:0), s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+    const step=5*dt/(Math.hypot(f,s)||1);
+    move("x",(-Math.sin(yaw)*f+Math.cos(yaw)*s)*step);
+    move("z",(-Math.cos(yaw)*f-Math.sin(yaw)*s)*step);
+    if (keys.Space && grounded) vy=8;
+    vy=Math.max(vy-24*dt,-25);
+    grounded=false;
+    if (!move("y",vy*dt)) { grounded=vy<0; vy=0; }
+    if (player.y<-10) goTo(here);
+    for (const [x,z,from,to] of portals)
+      if (from===here && Math.hypot(player.x-x-0.5,player.z-z-0.5)<1) { goTo(to); break; }
+    const m=monsters[here];
+    if (m.visible && player.distanceTo(m.position)<1.5) { mode="fight"; fight={hp:3}; ask("A monster appears!"); }
+  }
+  camera.position.set(player.x,player.y+1.55,player.z);
+  camera.rotation.set(pitch,yaw,0);
+  me.visible=third; me.position.copy(player); me.rotation.y=yaw+Math.PI;
+  if (third) camera.position.addScaledVector(camera.getWorldDirection(new THREE.Vector3()),-4);
+  renderer.render(scene,camera);
+}
+
+rebuild(); goTo(0);
+show('<h1>Skyshard Isles</h1><input id="acc" maxlength="16" placeholder="Nickname (not your real name)"><input id="pass" type="password" placeholder="Game-only password"><button id="signin">Log in</button><button id="signup">Sign up</button><p id="note"></p>');
+$("signin").onclick=()=>enter(false);
+$("signup").onclick=()=>enter(true);
+setInterval(save,5000);
+requestAnimationFrame(loop);
+</script>
+<script>
+names.push("Plank","Door","Furnace","Glass","Door","Beacon");          // 11-16
+colors.push(0xe0ac6e,0xa5672f,0xff8a3d,0xbfefff,0xa5672f,0xc6ff3d);
+inv.push(0,0,0,0,0,0);
+let page=[], music=false, audio;
+
+// Colour picker on the login screen
+$("note").insertAdjacentHTML("beforebegin",
+  '<div>Skin <input type="color" id="skin" value="#c68e67"> Shirt <input type="color" id="shirt" value="#7755dd"> Pants <input type="color" id="pants" value="#334466"></div>');
+function dress() {
+  const [p,s,k] = account.look || ["#334466","#7755dd","#e0ac7e"];
+  [p,s,k].forEach((c,i) => me.children[i].material.color.set(c));
+}
+const oldEnter = enter;
+enter = async isNew => {
+  const look = ["pants","shirt","skin"].map(id => $(id).value);
+  await oldEnter(isNew);
+  if (!account) return;
+  if (isNew) account.look = look;
+  account.coins = account.coins || 0;
+  account.shards = account.shards || [];
+  dress(); save();
+};
+
+// Hotbar and quests
+const oldUi = ui;
+ui = () => {
+  oldUi();
+  const list = inv.map((n,i) => n && i!==10 ? i : 0).filter(i => i);
+  if (!list.includes(selected)) selected = list[0] || 0;
+  const start = Math.floor(Math.max(0,list.indexOf(selected))/9)*9;
+  page = list.slice(start,start+9);
+  $("bar").innerHTML = Array.from({length:9},(_,s) => {
+    const t = page[s];
+    return `<div class="slot ${t&&t===selected?"on":""}">` +
+      (t ? `<i style="background:#${colors[t].toString(16).padStart(6,"0")}"></i>${names[t]}<br>${inv[t]}` : s+1) + "</div>";
+  }).join("");
+  if (!account || !account.shards) return;
+  const tick = x => x ? "✅" : "⬜";
+  $("hud").textContent += `\nCoins ${account.coins} · Shards ${account.shards.length}/5` +
+    `\n${tick(account.wins>=3)} Win 3 battles\n${tick(book.length)} Rescue a creature\n${tick(account.won)} Place the Beacon` +
+    "\nC craft · F door/furnace · M music";
+};
+addEventListener("keydown",e => {
+  if (e.target.tagName!=="INPUT" && e.key>="1" && e.key<="9") { selected = page[e.key-1] || selected; ui(); }
+});
+addEventListener("wheel",e => {
+  e.stopImmediatePropagation();
+  const list = inv.map((n,i) => n && i!==10 ? i : 0).filter(i => i);
+  if (list.length) selected = list[(list.indexOf(selected)+Math.sign(e.deltaY)+list.length)%list.length];
+  ui();
+},true);
+
+// Battle rewards and gear
+const oldPlay = play;
+play = () => {
+  if (mode==="fight" && fight.hp===0) {
+    account.coins += 10;
+    account.wins = (account.wins||0)+1;
+    if (here && !account.shards.includes(here)) account.shards.push(here);
+    fight.hp = -1;
+    save();
+  }
+  oldPlay();
+};
+const oldAsk = ask;
+ask = msg => {
+  if (!fight.ready) {
+    fight.ready = true;
+    if (account.sword) fight.hp = 2;
+    if (account.armour) hearts = Math.min(10,hearts+1);
+  }
+  oldAsk(msg);
+};
+
+// Crafting
+function craft() {
+  mode = "craft";
+  show("<h2>Crafting</h2><p>Press C to close</p>");
+  const add = (label,ok,act) => {
+    const b = document.createElement("button");
+    b.textContent = label; b.disabled = !ok;
+    b.onclick = () => { act(); save(); craft(); };
+    $("panel").append(b);
+  };
+  add("1 Wood → 4 Planks", inv[3], () => { inv[3]--; inv[11]+=4; });
+  add("6 Planks → Door", inv[11]>=6, () => { inv[11]-=6; inv[12]++; });
+  add("6 Stone → Furnace", inv[5]>=6, () => { inv[5]-=6; inv[13]++; });
+  add("4 Cactus → Sword (monsters have 2 HP)", !account.sword && inv[9]>=4, () => { inv[9]-=4; account.sword=true; });
+  add("6 Coral → Armour (+1 heart in battles)", !account.armour && inv[8]>=6, () => { inv[8]-=6; account.armour=true; });
+  add("25 coins → 1 Heart", account.coins>=25 && hearts<10, () => { account.coins-=25; hearts++; });
+  add("5 Shards → Beacon", account.shards.length===5 && !account.beacon, () => { account.beacon=true; inv[16]++; });
+}
+
+// Doors and glass
+const extras = new THREE.Group();
+scene.add(extras);
+const oldRebuild = rebuild;
+rebuild = () => {
+  const special = [];
+  world.forEach((t,i) => { if (t===14||t===15) { special.push([i,t]); world[i]=0; } });
+  oldRebuild();
+  extras.clear();
+  for (const [i,t] of special) {
+    world[i]=t;
+    const glass = t===14;
+    const m = new THREE.Mesh(cube,new THREE.MeshLambertMaterial({color:colors[t],transparent:glass,opacity:glass?0.35:1}));
+    if (!glass) m.scale.x = 0.15;
+    m.position.set(i%W+(glass?0.5:0.08), Math.floor(i/(W*D))+0.5, Math.floor(i/W)%D+0.5);
+    extras.add(m);
+  }
+};
+solid = p => {
+  for (const x of [p.x-0.3,p.x+0.3]) for (const y of [p.y,p.y+0.9,p.y+1.7]) for (const z of [p.z-0.3,p.z+0.3]) {
+    const t = get(Math.floor(x),Math.floor(y),Math.floor(z));
+    if (t && t!==15) return true;
+  }
+  return false;
+};
+function aim() {
+  const dir = camera.getWorldDirection(new THREE.Vector3());
+  let prev;
+  for (let d=0;d<6;d+=0.02) {
+    const p = camera.position.clone().addScaledVector(dir,d).floor();
+    if (get(p.x,p.y,p.z)) return {hit:p,prev};
+    prev = p;
+  }
+}
+const isDoor = t => t===12 || t===15;
+const doorBase = p => {
+  let n = 0;
+  while (isDoor(get(p.x,p.y-n-1,p.z))) n++;
+  return p.y - n%2;
+};
+addEventListener("mousedown",e => {
+  if (!document.pointerLockElement) return;
+  const a = aim();
+  if (!a) return;
+  const {hit,prev} = a;
+  if (e.button===0 && isDoor(get(hit.x,hit.y,hit.z))) {
+    const y = doorBase(hit);
+    set(hit.x,y,hit.z,0); set(hit.x,y+1,hit.z,0); inv[12]++;
+  } else if (e.button===2 && selected===12 && inv[12] && prev && !get(prev.x,prev.y+1,prev.z)) {
+    set(prev.x,prev.y,prev.z,12); set(prev.x,prev.y+1,prev.z,12);
+    if (solid(player)) { set(prev.x,prev.y,prev.z,0); set(prev.x,prev.y+1,prev.z,0); }
+    else inv[12]--;
+  } else return;
+  e.stopImmediatePropagation();
+  rebuild(); ui();
+},true);
+addEventListener("mousedown",() => {
+  if (account && !account.won && world.includes(16)) { account.won = true; save(); ui(); }
+});
+
+// C, F and M keys
+addEventListener("keydown",e => {
+  if (e.repeat || e.target.tagName==="INPUT") return;
+  if (e.code==="KeyC") { if (mode==="play") craft(); else if (mode==="craft") play(); }
+  if (mode!=="play") return;
+  if (e.code==="KeyM") { music=!music; audio = audio || new AudioContext(); }
+  const a = e.code==="KeyF" && aim();
+  if (!a) return;
+  const {x,y,z} = a.hit, t = get(x,y,z);
+  if (isDoor(t)) {
+    const b = doorBase(a.hit), next = t===12 ? 15 : 12;
+    set(x,b,z,next); set(x,b+1,z,next);
+    if (solid(player)) { set(x,b,z,t); set(x,b+1,z,t); }
+    rebuild();
+  } else if (t===13 && inv[7] && inv[3]) { inv[7]--; inv[3]--; inv[14]++; ui(); }
+});
+setInterval(() => {
+  if (!music || mode!=="play") return;
+  const o=audio.createOscillator(), g=audio.createGain();
+  o.frequency.value = [220,262,330,392][Math.floor(Math.random()*4)];
+  g.gain.value = 0.04;
+  o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime+0.3);
+},600);
+ui();
+</script>
+<script>
+// ---------- Final boss and quantum mode ----------
+const freshWorld = world.slice();
+let doomHp = 5, doomHearts = 10;
+
+function startDoom() {
+  doomHp = 5; doomHearts = 10;
+  talk([["Dr Shard Doom","The Beacon?! Fine, little builder. Face me!"],
+        ["You","Oh yeah!"]], () => doomAsk("The final battle!"));
+}
+function doomAsk(msg) {
+  mode = "doom";
+  const r = () => 2+Math.floor(Math.random()*8);
+  const a=r(), b=r(), c=r(), q=account.quantum||0;
+  const list = [[`${a} × ${b} − ${c}`,a*b-c], [`(${a} + ${b}) × ${c}`,(a+b)*c],
+                [`Find x: ${a}x + ${b} = ${a*c+b}`,c], [`${a}² + ${b}²`,a*a+b*b]];
+  const [text,answer] = list[Math.floor(Math.random()*list.length)];
+  show(`<h2>Dr Shard Doom HP ${doomHp} · Your hearts ${doomHearts}</h2><p>${msg}</p><h1>${text}</h1><input id="ans" type="number">`);
+  $("ans").focus();
+  $("ans").onkeydown = e => {
+    if (e.key!=="Enter" || e.target.value==="") return;
+    const right = Number(e.target.value)===answer;
+    if (right) doomHp--; else doomHearts -= q ? 3 : 2;
+    if (doomHp<=0) return timeTravel();
+    if (doomHearts<=0) {
+      show('<h1>Dr Shard Doom: "Too easy!"</h1><button id="again">Try again</button>');
+      $("again").onclick = startDoom;
+      return;
+    }
+    doomAsk(right ? "Direct hit!" : `Ouch! It was ${answer}.`);
+  };
+}
+function timeTravel() {
+  doom.visible = false;
+  world.set(freshWorld); inv.fill(0);
+  account.quantum = (account.quantum||0)+1;
+  Object.assign(account,{shards:[],won:false,beacon:false,sword:false,armour:false,wins:0,coins:0});
+  story = false; hearts = 10; selected = 1;
+  rebuild(); save();
+  talk([["Dr Shard Doom","Nooooo! My shards!"],
+        ["Max","The Beacon is bending time... we're going back!"],
+        ["???","QUANTUM MODE unlocked."]], intro);
+}
+setInterval(() => {
+  if (mode==="play" && account && world.includes(16)) startDoom();
+},300);
+
+// Quantum mode: monsters take one extra hit
+const askNormal = ask;
+ask = msg => {
+  askNormal(msg);
+  if (account.quantum && !fight.boosted) { fight.boosted = true; fight.hp++; askNormal(msg); }
+};
+const uiNormal = ui;
+ui = () => {
+  uiNormal();
+  if (account && account.quantum) $("hud").textContent += `\n⚛️ QUANTUM MODE ${account.quantum}`;
+};
+</script>
+</body>
+</html>
