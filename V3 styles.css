@@ -1,39 +1,11 @@
 <style>
-*{box-sizing:border-box}
-body{
- margin:0;background:#172b24;color:white;
- font-family:Arial;text-align:center
-}
-h1{color:#ffd65b;text-shadow:2px 3px #70451f}
-#hud{
- display:flex;justify-content:space-around;
- flex-wrap:wrap;gap:10px;padding:12px;
- background:#263c31
-}
-canvas{
- width:min(96vw,960px);height:auto;
- border:5px solid #70451f;
- image-rendering:pixelated;
- touch-action:manipulation
-}
-.panel{
- background:#263c31;padding:12px;
- margin:10px auto;max-width:960px;
- border-radius:12px
-}
-button,input{
- padding:11px;margin:4px;
- border:0;border-radius:8px;font-size:15px
-}
-button{
- background:#edc45a;font-weight:bold;
- cursor:pointer
-}
-button:active{transform:scale(.94)}
-#battle{display:none;border:3px solid gold}
-#battle h2{color:#ffda55}
-#battleInfo{min-height:24px}
-#controls button{font-size:22px;min-width:55px}
-#answer{width:130px}
-.small{font-size:13px;color:#c9d6cf}
+  body{margin:0;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
+  #hud,#cross{position:fixed;white-space:pre-line;text-shadow:0 1px 3px #000}
+  #hud{top:12px;left:12px} #cross{top:50%;left:50%;transform:translate(-50%,-50%)}
+  #bar{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:4px}
+  .slot{width:56px;height:56px;background:#0009;border:3px solid #666;font-size:11px;text-align:center}
+  .slot.on{border-color:#fff}
+  .slot i{display:block;width:22px;height:22px;margin:4px auto 0}
+  #panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#000b;text-align:center}
+  input,button{font-size:18px;padding:6px 12px}
 </style>
